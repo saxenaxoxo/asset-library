@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { exitGuardCommand, startExitGuard, windowsArg } from '../../src/main/engine/exit-guard'
+import { exitGuardCommand, startExitGuard } from '../../src/main/engine/exit-guard'
 
 const alive = (pid: number): boolean => {
   try {
@@ -20,38 +20,20 @@ const run = (file: string, args: string[]): Promise<void> =>
   })
 
 describe('exitGuardCommand', () => {
-  it('on Windows, waits, force-stops and restarts, with app values kept out of the script', () => {
-    const exe = "C:\\Program Files\\Goated Panels Hub\\Hub’s'; Remove-Item x.exe"
+  it('on Windows, runs the app itself as Node, with app values only as arguments', () => {
+    const exe = "C:\\Program Files\\Goated Panels Hub\\Hub’s'; process.exit() //.exe"
     const { file, args, env } = exitGuardCommand({
       platform: 'win32',
       pid: 4321,
+      program: exe,
       graceMs: 20_000,
       relaunch: { file: exe, args: ['--background'] }
     })
-    expect(file).toBe('powershell.exe')
-    const script = args[args.length - 1]
-    expect(script).toContain('Get-Process -Id 4321')
-    expect(script).toContain('WaitForExit(20000)')
-    expect(script).toContain('Stop-Process -Id 4321 -Force')
-    expect(script).toContain(
-      'Start-Process -FilePath $env:EXIT_GUARD_FILE -ArgumentList $env:EXIT_GUARD_ARGS'
-    )
-    expect(script).not.toContain('Remove-Item')
-    expect(script).not.toContain('Program Files')
-    expect(env).toEqual({ EXIT_GUARD_FILE: exe, EXIT_GUARD_ARGS: '--background' })
-  })
-
-  it('quotes Windows arguments the way the command line reads them back', () => {
-    expect(windowsArg('--background')).toBe('--background')
-    expect(windowsArg('')).toBe('""')
-    expect(windowsArg('a b')).toBe('"a b"')
-    expect(windowsArg('say "hi"')).toBe('"say \\"hi\\""')
-    expect(windowsArg('C:\\dir with space\\')).toBe('"C:\\dir with space\\\\"')
-  })
-
-  it('without a restart, starts nothing afterwards', () => {
-    const { args } = exitGuardCommand({ platform: 'win32', pid: 1, graceMs: 5_000 })
-    expect(args[args.length - 1]).not.toContain('Start-Process')
+    expect(file).toBe(exe)
+    expect(env).toEqual({ ELECTRON_RUN_AS_NODE: '1' })
+    expect(args[0]).toBe('-e')
+    expect(args[1]).not.toContain('Program Files')
+    expect(args.slice(2)).toEqual(['4321', '20000', exe, '--background'])
   })
 })
 
@@ -68,6 +50,7 @@ describe.skipIf(process.platform === 'win32')('the exit guard on macOS and Linux
     const marker = join(dir, 'restarted')
     const { file, args } = exitGuardCommand({
       platform: process.platform,
+      program: process.execPath,
       pid,
       graceMs: 1_000,
       relaunch: { file: '/usr/bin/touch', args: [marker] }
@@ -83,6 +66,7 @@ describe.skipIf(process.platform === 'win32')('the exit guard on macOS and Linux
     const exited = new Promise((resolve) => quick.on('exit', resolve))
     const { file, args } = exitGuardCommand({
       platform: process.platform,
+      program: process.execPath,
       pid: quick.pid as number,
       graceMs: 10_000
     })
@@ -96,31 +80,38 @@ describe.skipIf(process.platform === 'win32')('the exit guard on macOS and Linux
 
 // Started exactly as the app starts it (detached, hidden, no console), on the computer's own system.
 describe('the exit guard as the app starts it', () => {
-  it('ends a stuck process and starts the app again', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'asset library guard '))
-    const marker = join(dir, 'restarted')
-    const script = join(dir, 'restart.cjs')
-    writeFileSync(script, `require('fs').writeFileSync(${JSON.stringify(marker)}, 'yes')`)
-    const stuck = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
-      stdio: 'ignore'
-    })
-    const pid = stuck.pid as number
-    try {
-      startExitGuard({
-        platform: process.platform,
-        pid,
-        graceMs: 1_000,
-        relaunch: { file: process.execPath, args: [script] }
+  // The Windows helper is plain Node, so it's exercised on every system.
+  const variants = process.platform === 'win32' ? ['win32' as const] : [process.platform, 'win32']
+  it.each(variants)(
+    'ends a stuck process and starts the app again (%s)',
+    async (platform) => {
+      const dir = mkdtempSync(join(tmpdir(), 'asset library guard '))
+      const marker = join(dir, 'restarted')
+      const script = join(dir, 'restart.cjs')
+      writeFileSync(script, `require('fs').writeFileSync(${JSON.stringify(marker)}, 'yes')`)
+      const stuck = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        stdio: 'ignore'
       })
-      const until = Date.now() + 30_000
-      while (!existsSync(marker) && Date.now() < until) {
-        await new Promise((resolve) => setTimeout(resolve, 200))
+      const pid = stuck.pid as number
+      try {
+        startExitGuard({
+          platform: platform as NodeJS.Platform,
+          program: process.execPath,
+          pid,
+          graceMs: 1_000,
+          relaunch: { file: process.execPath, args: [script] }
+        })
+        const until = Date.now() + 30_000
+        while (!existsSync(marker) && Date.now() < until) {
+          await new Promise((resolve) => setTimeout(resolve, 200))
+        }
+        expect(alive(pid)).toBe(false)
+        expect(existsSync(marker)).toBe(true)
+      } finally {
+        stuck.kill('SIGKILL')
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
       }
-      expect(alive(pid)).toBe(false)
-      expect(existsSync(marker)).toBe(true)
-    } finally {
-      stuck.kill('SIGKILL')
-      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
-    }
-  }, 40_000)
+    },
+    40_000
+  )
 })

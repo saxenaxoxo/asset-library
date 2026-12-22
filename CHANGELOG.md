@@ -4,6 +4,10 @@
 
 - Fixed: adding a library folder from the Premiere panel failed with "its location wasn't complete" when the folder's path contained spaces or other special characters. Adobe's folder picker reports such folders as a `file://` address; the panel and the app now turn it into a normal path. Importing files had the same problem and is fixed too.
 
+## 0.2.3 (Windows test build)
+
+- Fixed on Windows: the helper that finishes a stuck quit, and that starts the Hub again after its quiet restart, never ran, so the Hub could close and stay closed. It's now run by the Hub's own program instead of PowerShell.
+
 ## 0.2.2 (Mac)
 
 - Fixed: quitting Goated Panels Hub could hang for good ("not responding" until force quit), after the Hub's file work had stopped answering. Quitting now starts a small helper that ends the Hub if it hasn't closed within 20 seconds. The watchdog's quiet restart goes through the same helper, so it can no longer get stuck on the way out either.

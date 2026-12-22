@@ -11,6 +11,8 @@ import { spawn } from 'child_process'
 export interface ExitGuardOptions {
   platform: NodeJS.Platform
   pid: number
+  /** The app's own program (or Node itself, in tests); runs the helper on Windows. */
+  program: string
   graceMs: number
   /** Start this program once the app has gone (used for the watchdog's quiet restart). */
   relaunch?: { file: string; args: string[] }
@@ -27,27 +29,26 @@ const POSIX_SCRIPT = [
   'exit 0'
 ].join('\n')
 
-/** One argument quoted for a Windows command line (the rules CommandLineToArgvW reads back). */
-export function windowsArg(value: string): string {
-  if (value !== '' && !/[\s"]/.test(value)) return value
-  let out = '"'
-  let slashes = 0
-  for (const ch of value) {
-    if (ch === '\\') {
-      slashes++
-      continue
-    }
-    if (ch === '"') out += '\\'.repeat(slashes * 2 + 1) + '"'
-    else out += '\\'.repeat(slashes) + ch
-    slashes = 0
-  }
-  return out + '\\'.repeat(slashes * 2) + '"'
-}
-
 /**
- * The helper to start. App values never become script source: on macOS and Linux they're
- * arguments to the script, on Windows environment variables the script reads.
+ * The same steps for Windows, run by the app's own program acting as plain Node. (PowerShell can't
+ * do it: it exits at once when started detached and without a console, so the helper never ran.)
+ * Arguments: pid, grace in ms, then the program to start again and its arguments.
  */
+const NODE_SCRIPT = [
+  'const [pid, grace, file, ...args] = process.argv.slice(1);',
+  'const id = Number(pid);',
+  'const alive = () => { try { process.kill(id, 0); return true } catch (e) { return e.code === "EPERM" } };',
+  'const gone = async (ms) => { const end = Date.now() + ms; while (alive() && Date.now() < end) await new Promise((r) => setTimeout(r, 200)); };',
+  '(async () => {',
+  '  await gone(Number(grace));',
+  '  if (alive()) { try { process.kill(id, "SIGKILL") } catch {} await gone(10000); }',
+  '  if (!file) return;',
+  '  const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;',
+  '  require("child_process").spawn(file, args, { detached: true, stdio: "ignore", env }).unref();',
+  '})();'
+].join('\n')
+
+/** The helper to start. App values are always arguments to the script, never part of it. */
 export function exitGuardCommand(options: ExitGuardOptions): {
   file: string
   args: string[]
@@ -55,37 +56,14 @@ export function exitGuardCommand(options: ExitGuardOptions): {
 } {
   const seconds = Math.max(1, Math.ceil(options.graceMs / 1000))
   const pid = Math.trunc(options.pid)
+  const relaunch = options.relaunch ? [options.relaunch.file, ...options.relaunch.args] : []
   if (options.platform === 'win32') {
-    const lines = [
-      `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue`,
-      `if ($p) { if (-not $p.WaitForExit(${seconds * 1000})) { Stop-Process -Id ${pid} -Force -ErrorAction SilentlyContinue; $p.WaitForExit(10000) | Out-Null } }`
-    ]
-    const env: Record<string, string> = {}
-    if (options.relaunch) {
-      env['EXIT_GUARD_FILE'] = options.relaunch.file
-      if (options.relaunch.args.length) {
-        env['EXIT_GUARD_ARGS'] = options.relaunch.args.map(windowsArg).join(' ')
-        lines.push(
-          'Start-Process -FilePath $env:EXIT_GUARD_FILE -ArgumentList $env:EXIT_GUARD_ARGS'
-        )
-      } else {
-        lines.push('Start-Process -FilePath $env:EXIT_GUARD_FILE')
-      }
-    }
     return {
-      file: 'powershell.exe',
-      args: [
-        '-NoProfile',
-        '-NonInteractive',
-        '-WindowStyle',
-        'Hidden',
-        '-Command',
-        lines.join('; ')
-      ],
-      env
+      file: options.program,
+      args: ['-e', NODE_SCRIPT, String(pid), String(seconds * 1000), ...relaunch],
+      env: { ELECTRON_RUN_AS_NODE: '1' }
     }
   }
-  const relaunch = options.relaunch ? [options.relaunch.file, ...options.relaunch.args] : []
   return {
     file: '/bin/sh',
     args: ['-c', POSIX_SCRIPT, 'exit-guard', String(pid), String(seconds), ...relaunch],

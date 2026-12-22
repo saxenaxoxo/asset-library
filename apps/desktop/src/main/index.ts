@@ -91,6 +91,7 @@ function armExitGuard(): void {
     startExitGuard({
       platform: process.platform,
       pid: process.pid,
+      program: process.execPath,
       graceMs: EXIT_GRACE_MS,
       relaunch: relaunchAfterExit ? { file: process.execPath, args: [BACKGROUND_FLAG] } : undefined
     })
