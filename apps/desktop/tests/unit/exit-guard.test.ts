@@ -1,9 +1,9 @@
 import { execFile, spawn } from 'child_process'
-import { existsSync, mkdtempSync, rmSync } from 'fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { exitGuardCommand, windowsArg } from '../../src/main/engine/exit-guard'
+import { exitGuardCommand, startExitGuard, windowsArg } from '../../src/main/engine/exit-guard'
 
 const alive = (pid: number): boolean => {
   try {
@@ -92,4 +92,35 @@ describe.skipIf(process.platform === 'win32')('the exit guard on macOS and Linux
     expect(code).toBe(0)
     expect(Date.now() - started).toBeLessThan(5_000)
   }, 20_000)
+})
+
+// Started exactly as the app starts it (detached, hidden, no console), on the computer's own system.
+describe('the exit guard as the app starts it', () => {
+  it('ends a stuck process and starts the app again', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'asset library guard '))
+    const marker = join(dir, 'restarted')
+    const script = join(dir, 'restart.cjs')
+    writeFileSync(script, `require('fs').writeFileSync(${JSON.stringify(marker)}, 'yes')`)
+    const stuck = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      stdio: 'ignore'
+    })
+    const pid = stuck.pid as number
+    try {
+      startExitGuard({
+        platform: process.platform,
+        pid,
+        graceMs: 1_000,
+        relaunch: { file: process.execPath, args: [script] }
+      })
+      const until = Date.now() + 30_000
+      while (!existsSync(marker) && Date.now() < until) {
+        await new Promise((resolve) => setTimeout(resolve, 200))
+      }
+      expect(alive(pid)).toBe(false)
+      expect(existsSync(marker)).toBe(true)
+    } finally {
+      stuck.kill('SIGKILL')
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    }
+  }, 40_000)
 })

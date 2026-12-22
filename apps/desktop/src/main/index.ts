@@ -34,7 +34,7 @@ import { SettingsStore } from './engine/settings'
 import { electronLoginItem, openedAtLogin } from './engine/login-item'
 import { EngineTray } from './engine/tray'
 import { IoWatchdog } from './engine/io-watchdog'
-import { EXIT_GRACE_MS, exitGuardCommand } from './engine/exit-guard'
+import { EXIT_GRACE_MS, startExitGuard } from './engine/exit-guard'
 import { AudioPlayer } from './engine/audio-player'
 import { PanelInstaller, type UpiaRun } from './engine/panel-installer'
 import { PanelDelivery } from './engine/panel-delivery'
@@ -88,18 +88,12 @@ function armExitGuard(): void {
   exitGuardArmed = true
   try {
     // The restart only ever carries the background flag: never a launch URL or other argument.
-    const { file, args, env } = exitGuardCommand({
+    startExitGuard({
       platform: process.platform,
       pid: process.pid,
       graceMs: EXIT_GRACE_MS,
       relaunch: relaunchAfterExit ? { file: process.execPath, args: [BACKGROUND_FLAG] } : undefined
     })
-    spawn(file, args, {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-      env: { ...process.env, ...env }
-    }).unref()
   } catch {
     // Quitting goes ahead without the guard.
   }

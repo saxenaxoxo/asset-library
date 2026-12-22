@@ -49,6 +49,9 @@ describe('EngineStatusWriter after a write that never finishes', () => {
     hangNext = true
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const stuck = writer.write()
+    // Real file work comes before the write that hangs: wait until it's reached, however slow the
+    // computer, or the next write would be the one that hangs. (setImmediate isn't faked.)
+    while (hangNext) await new Promise((resolve) => setImmediate(resolve))
     await vi.advanceTimersByTimeAsync(WRITE_TIMEOUT_MS)
     await stuck
     vi.useRealTimers()

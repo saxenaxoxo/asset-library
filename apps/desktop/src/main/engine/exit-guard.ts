@@ -6,6 +6,8 @@
 // so the guard is a tiny separate process: it waits for the app to exit, ends it if it hasn't
 // within the grace period, and, when asked, starts the app again afterwards.
 
+import { spawn } from 'child_process'
+
 export interface ExitGuardOptions {
   platform: NodeJS.Platform
   pid: number
@@ -89,4 +91,18 @@ export function exitGuardCommand(options: ExitGuardOptions): {
     args: ['-c', POSIX_SCRIPT, 'exit-guard', String(pid), String(seconds), ...relaunch],
     env: {}
   }
+}
+
+/** Starts the helper so that it outlives this process. Throws when it can't be started. */
+export function startExitGuard(options: ExitGuardOptions): void {
+  const { file, args, env } = exitGuardCommand(options)
+  const helper = spawn(file, args, {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+    env: { ...process.env, ...env }
+  })
+  // A helper that can't start is reported as an event; quitting goes ahead without it.
+  helper.on('error', () => undefined)
+  helper.unref()
 }

@@ -34,7 +34,12 @@ if [ "$SHA" != "$EXPECTED_SHA" ]; then
 fi
 
 rm -rf "$WORK/extract" && mkdir -p "$WORK/extract"
-unzip -q "$WORK/$ASSET" -d "$WORK/extract"
+if command -v unzip >/dev/null; then
+  unzip -q "$WORK/$ASSET" -d "$WORK/extract"
+else
+  # GitHub's newer Windows images have no unzip; Windows' own tar (not Git's) reads ZIP files.
+  /c/Windows/System32/tar.exe -xf "$WORK/$ASSET" -C "$WORK/extract"
+fi
 PKG="$(find "$WORK/extract" -mindepth 1 -maxdepth 1 -type d | head -1)"
 
 case "$(basename "$PKG")" in
