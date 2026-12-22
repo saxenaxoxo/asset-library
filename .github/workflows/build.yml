@@ -62,7 +62,6 @@ jobs:
           path: apps/premiere-panel/release/*.ccx
 
   windows:
-    needs: check
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
